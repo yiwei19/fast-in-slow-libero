@@ -1,0 +1,2 @@
+trial_id=T1,translation_clip=0.03,rotation_clip=0.15,gripper_binary_threshold=0.3,fx=140.0,fy=140.0,cx=104.0,cy=104.0,cfg_scale=1.0
+trial_id=T1,translation_clip=0.03,rotation_clip=0.15,gripper_binary_threshold=0.3,fx=140.0,fy=140.0,cx=104.0,cy=104.0,cfg_scale=1.0

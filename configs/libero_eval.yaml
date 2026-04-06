@@ -1,0 +1,76 @@
+repos:
+  fis_root: external/Fast-in-Slow
+  libero_root: external/LIBERO
+
+camera:
+  names:
+    - agentview
+    - robot0_eye_in_hand
+  height: 224
+  width: 224
+  depth: true
+  render_camera: agentview
+
+libero:
+  suite: libero_spatial
+  task_id: 0
+  task_ids: []
+  task_order_index: 0
+  init_state_id: 0
+  seed: 0
+  max_steps: 300
+  episodes_per_task: 1
+  control_freq: 20
+  horizon: 1000
+  controller: OSC_POSE
+
+fis:
+  checkpoint_path: "/root/autodl-tmp/fis-work/fis-libero/fisvla_run/checkpoints/fisvla_pretrain.pt"
+  hf_token: null
+  use_diff: true
+  use_ar: false
+  training_mode: async
+  slow_fast_ratio: 4
+  llm_middle_layer: 30
+  training_diffusion_steps: 100
+  ddim_steps: 4
+  cfg_scale: 1.0
+  action_chunk: 1
+  model_action_steps: 0
+  load_pointcloud: true
+  pointcloud_pos: fast
+  use_robot_state: true
+  angle_delta: false
+  lang_subgoals_exist: false
+  unnorm_key: rtx_dataset
+
+pointcloud:
+  mode: depth_to_pointcloud
+  num_points: 1024
+  depth_scale: 1.0
+  fx: 140.0
+  fy: 140.0
+  cx: 104.0
+  cy: 104.0
+  depth_key: agentview_depth
+  rgb_key: agentview_image
+
+action:
+  mode: delta_pose_osc
+  translation_clip: 0.03
+  rotation_clip: 0.15
+  gripper_open_value: 1.0
+  gripper_close_value: -1.0
+  gripper_binary_threshold: 0.3
+  lib_gripper_open_threshold: 0.04
+
+runtime:
+  device: cuda:0
+  dtype: float32
+  save_videos: false
+  video_fps: 20
+  output_dir: outputs/fis_libero_eval
+  debug: false
+  dry_run: false
+  sync_mode: false
+  step_dummy_after_set_init: 5
