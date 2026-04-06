@@ -10,6 +10,7 @@ from fis_libero_bridge.logging_utils import get_logger
 
 
 def quaternion_xyzw_to_axis_angle(quat_xyzw: np.ndarray) -> np.ndarray:
+    """Legacy conversion — kept for reference but no longer used by the bridge."""
     quat = np.asarray(quat_xyzw, dtype=np.float32)
     quat = quat / (np.linalg.norm(quat) + 1e-8)
     w = np.clip(quat[3], -1.0, 1.0)
@@ -20,6 +21,40 @@ def quaternion_xyzw_to_axis_angle(quat_xyzw: np.ndarray) -> np.ndarray:
     else:
         axis = quat[:3] / s
     return axis * angle
+
+
+def quaternion_xyzw_to_rpy(quat_xyzw: np.ndarray) -> np.ndarray:
+    """Convert quaternion (x, y, z, w) to Roll-Pitch-Yaw Euler angles.
+
+    RTX dataset proprio uses RPY convention:
+      roll  ∈ [-π,   π  ]   (dim 3 in proprio)
+      pitch ∈ [-π/2, π/2]   (dim 4 in proprio)
+      yaw   ∈ [-π,   π  ]   (dim 5 in proprio)
+
+    This matches the dataset_statistics.json q01/q99 ranges exactly.
+    The previous axis-angle conversion produced a different 3D rotation
+    representation that does not match the training data.
+    """
+    q = np.asarray(quat_xyzw, dtype=np.float64)
+    q = q / (np.linalg.norm(q) + 1e-8)
+    x, y, z, w = q[0], q[1], q[2], q[3]
+
+    # Roll (rotation about x-axis)
+    sinr_cosp = 2.0 * (w * x + y * z)
+    cosr_cosp = 1.0 - 2.0 * (x * x + y * y)
+    roll = np.arctan2(sinr_cosp, cosr_cosp)
+
+    # Pitch (rotation about y-axis)
+    sinp = 2.0 * (w * y - z * x)
+    sinp = np.clip(sinp, -1.0, 1.0)
+    pitch = np.arcsin(sinp)
+
+    # Yaw (rotation about z-axis)
+    siny_cosp = 2.0 * (w * z + x * y)
+    cosy_cosp = 1.0 - 2.0 * (y * y + z * z)
+    yaw = np.arctan2(siny_cosp, cosy_cosp)
+
+    return np.array([roll, pitch, yaw], dtype=np.float32)
 
 
 @dataclass
@@ -51,11 +86,17 @@ class LiberoObservationAdapter:
         }
         if not self.config.runtime.sync_mode:
             fis_inputs["image_head_slow"] = Image.fromarray(rgb)
+
+        # NOTE: Wrist camera images are intentionally NOT passed to FiS.
+        # The model was trained with camera_view="head_slow,head_fast" only
+        # (RTX dataset config has wrist=None).  Injecting extra image tokens
+        # changes the LLM sequence length and corrupts action-token extraction
+        # in fast_system_infer_forward (prismatic.py:1207-1259).
         if wrist is not None:
-            wrist_image = Image.fromarray(wrist)
-            fis_inputs["image_right_fast"] = wrist_image
-            if not self.config.runtime.sync_mode:
-                fis_inputs["image_right_slow"] = wrist_image
+            self.logger.debug(
+                "wrist image available (%s) but NOT sent to FiS (not in training views)",
+                wrist.shape,
+            )
 
         metadata = {
             "raw_obs_keys": sorted(raw_obs.keys()),
@@ -91,10 +132,13 @@ class LiberoObservationAdapter:
                 f"Available keys: {sorted(raw_obs.keys())}"
             )
         eef_pos = np.asarray(raw_obs["robot0_eef_pos"], dtype=np.float32)
-        axis_angle = quaternion_xyzw_to_axis_angle(np.asarray(raw_obs["robot0_eef_quat"], dtype=np.float32))
+        # FiS/RTX uses Roll-Pitch-Yaw Euler angles, NOT axis-angle.
+        # Evidence: dataset_statistics.json proprio dims 3-5 have ranges
+        # [-π, π], [-π/2, π/2], [-π, π] which uniquely identifies RPY.
+        rpy = quaternion_xyzw_to_rpy(np.asarray(raw_obs["robot0_eef_quat"], dtype=np.float32))
         gripper_qpos = np.asarray(raw_obs["robot0_gripper_qpos"], dtype=np.float32)
-        gripper_open = float(np.mean(gripper_qpos) > self.config.action.lib_gripper_open_threshold)
-        proprio = np.concatenate([eef_pos, axis_angle, np.array([gripper_open], dtype=np.float32)], axis=0)
+        gripper_open = float(np.mean(np.abs(gripper_qpos)) > self.config.action.lib_gripper_open_threshold)
+        proprio = np.concatenate([eef_pos, rpy, np.array([gripper_open], dtype=np.float32)], axis=0)
         if proprio.shape != (7,):
             raise AssertionError(f"Expected FiS proprio shape (7,), got {proprio.shape}.")
         return proprio

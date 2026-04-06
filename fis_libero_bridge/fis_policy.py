@@ -45,6 +45,13 @@ class FisPolicyAdapter:
             load_state=self.config.fis.use_robot_state,
             lang_subgoals_exist=self.config.fis.lang_subgoals_exist,
         )
+        runtime_dtype = str(self.config.runtime.dtype).lower()
+        if runtime_dtype in {"bfloat16", "bf16"}:
+            self.logger.info("casting FiS VLM to bfloat16 before moving to device")
+            self.model.vlm = self.model.vlm.to(torch.bfloat16)
+        elif runtime_dtype in {"float16", "fp16"}:
+            self.logger.info("casting FiS VLM to float16 before moving to device")
+            self.model.vlm = self.model.vlm.to(torch.float16)
         self.model.to(self.config.runtime.device).eval()
         return self
 
@@ -71,26 +78,40 @@ class FisPolicyAdapter:
         use_async = not self.config.runtime.sync_mode
         refresh_slow = (step_index % int(self.config.fis.slow_fast_ratio) == 0) or cached_input_ids is None
 
+        # Resolve optional inputs.
+        # image_right_* / image_left_* are intentionally NOT populated by
+        # the observation adapter because the pretrained checkpoint was
+        # trained with camera_view="head_slow,head_fast" only.
+        # Passing extra camera images would inject untrained vision tokens
+        # into the LLM sequence, corrupting action-token extraction.
+        # Similarly, point_cloud is only passed when load_pointcloud is
+        # True in *both* the training config and the bridge config.
+        pc_slow = fis_inputs.get("point_cloud") if self.config.fis.pointcloud_pos == "slow" else None
+        pc_fast = fis_inputs.get("point_cloud") if self.config.fis.pointcloud_pos == "fast" else None
+
         if use_async and predict_mode == "diff":
             if refresh_slow:
                 cached_input_ids, cached_slow_latent = self.model.slow_system_forward(
                     image_head_slow=fis_inputs.get("image_head_slow"),
-                    image_right_slow=fis_inputs.get("image_right_slow"),
-                    image_left_slow=fis_inputs.get("image_left_slow"),
-                    point_cloud=fis_inputs.get("point_cloud") if self.config.fis.pointcloud_pos == "slow" else None,
+                    image_right_slow=None,
+                    image_left_slow=None,
+                    point_cloud=pc_slow,
                     instruction=fis_inputs["instruction"],
                     unnorm_key=self.config.fis.unnorm_key,
                     cur_robot_state=fis_inputs.get("cur_robot_state"),
                 )
+            # NOTE: fast_system_forward does not implement CFG noise-doubling
+            # or forward_with_cfg, so cfg_scale must be 1.0 (disabled) to
+            # avoid the chunk(2) ValueError in sample_diffusion.
             raw_output = self.model.fast_system_forward(
                 image_head_fast=fis_inputs.get("image_head_fast"),
-                image_right_fast=fis_inputs.get("image_right_fast"),
-                image_left_fast=fis_inputs.get("image_left_fast"),
+                image_right_fast=None,
+                image_left_fast=None,
                 slow_latent_embedding=cached_slow_latent,
                 input_ids=cached_input_ids,
-                point_cloud=fis_inputs.get("point_cloud") if self.config.fis.pointcloud_pos == "fast" else None,
+                point_cloud=pc_fast,
                 unnorm_key=self.config.fis.unnorm_key,
-                cfg_scale=float(self.config.fis.cfg_scale),
+                cfg_scale=1.0,
                 use_ddim=True,
                 num_ddim_steps=int(self.config.fis.ddim_steps),
                 action_dim=7,
@@ -101,10 +122,10 @@ class FisPolicyAdapter:
             raw_output = self.model.predict_action(
                 image_head_slow=fis_inputs.get("image_head_slow"),
                 image_head_fast=fis_inputs.get("image_head_fast"),
-                image_right_slow=fis_inputs.get("image_right_slow"),
-                image_right_fast=fis_inputs.get("image_right_fast"),
-                image_left_slow=fis_inputs.get("image_left_slow"),
-                image_left_fast=fis_inputs.get("image_left_fast"),
+                image_right_slow=None,
+                image_right_fast=None,
+                image_left_slow=None,
+                image_left_fast=None,
                 point_cloud=fis_inputs.get("point_cloud"),
                 instruction=fis_inputs["instruction"],
                 unnorm_key=self.config.fis.unnorm_key,
@@ -160,4 +181,3 @@ class FisPolicyAdapter:
         if torch.is_tensor(value):
             return {"kind": "tensor", "shape": list(value.shape), "dtype": str(value.dtype)}
         return {"kind": type(value).__name__}
-

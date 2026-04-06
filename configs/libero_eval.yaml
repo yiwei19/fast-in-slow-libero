@@ -42,7 +42,10 @@ fis:
   use_robot_state: true
   angle_delta: false
   lang_subgoals_exist: false
-  unnorm_key: rlbench
+  # Must match a key in fisvla_run/dataset_statistics.json.
+  # The pretrained checkpoint was trained on "rtx_dataset" — using "rlbench"
+  # causes an assertion crash in _check_unnorm_key().
+  unnorm_key: rtx_dataset
 
 pointcloud:
   mode: disabled
@@ -57,8 +60,14 @@ pointcloud:
 
 action:
   mode: delta_pose_osc
-  translation_clip: 0.05
-  rotation_clip: 0.25
+  # FiS outputs unnormalized actions in approx [-1, 1] (because RTX action
+  # q01/q99 ≈ [-1, 1], making unnormalization near-identity).
+  # Robosuite OSC_POSE also expects inputs in [-1, 1] and internally scales
+  # them via controller gains.  The previous clips of ±0.05 / ±0.25 destroyed
+  # ~95% of the model's action magnitude, leaving only direction information
+  # saturated at the clip boundary.
+  translation_clip: 1.0
+  rotation_clip: 1.0
   gripper_open_value: 1.0
   gripper_close_value: -1.0
   gripper_binary_threshold: 0.5
